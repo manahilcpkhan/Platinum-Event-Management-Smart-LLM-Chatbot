@@ -1,0 +1,40 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.coverage
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment files and secrets
+.env
+.env.*
+*.env
+credentials.json
+*.json
+*.pem
+*.key
+*.p12
+
+# Local databases and vector storage
+chroma_db/
+*.sqlite3
+*.db
+
+# Project folders to exclude from public repo
+v1/
+v2/
+v3/
+mock/
+platinum_kb_docs/
+
+# OS/editor junk
+.DS_Store
+Thumbs.db
+.vscode/

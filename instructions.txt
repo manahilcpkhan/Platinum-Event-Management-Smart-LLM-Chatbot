@@ -1,0 +1,36 @@
+ahmad, manahilkamran2668@gmal.com, 033596789, wedding, 18 July 2026 at 4pm
+
+we have to make a project chatbot for event management website (basically taking appointments, sharing information about location  and schedule and discounts or deal or packages offered by the company and so on) with rag implementation and knowledge base, vector storage and LLM (free like gemini api or grok), where we can attach documents and the conversation happens through the knowledge base and nothing outside of the document context (all relevant to event management and scheduling). we have to also strategically (smoothly through the flow of conversation) capture lead (like domain, email, contact, company, event etc) and store it in google sheet via api. and chatbot should specify detail then give answer, not just full paragraphs from the document. the front end should be simple no need for complexity as long as the chatbot works perfectly. also taking ideas from how different marketing campaigns capture the user attention and info for lead. the chatbot should also be able to schedule appointments and bookings via google calender (no past day or time booking, no duplicate booking) and send confrimation email to the client for their booking or appointment, and even cancel them from the calender and sheet based on unique identity track number or contact number and email. the purpose is modularity and handling all case scenarios.
+
+ok we have to mak slight changes for improvement. 
+1. firstly the text formatting need to be corrected. my chatbot shows text like: * Your **Full Name**
+* Your **Email Address**
+2. it is getting very slow, like takes 30 seconds even for queries that dont require booking or cancellation, simple information from db. so try to improve the speed.
+3. the api is getting used very quickly, so if we can add like grok api with gemini api for different tasks to not use them up, or create efficiency it will last longer and maybe speed improves idk.
+4. also we are creating production level chatbot, that should act like a professional human, so the client doesn't doubt and can converse in a flow, and that includes conversational flow, the chatbot currently just dumps heaps of text and information and questions in one reply, the client can get overwhelmed or lose interest, it is better to take it step by step, an example is the client asking for relevant wedding packages, so instead of dumping all the relevant packages for them to select, we'll ask them questions like how many guest you have, indoor/outdoor, venue this or that, location this or that, event etc, to narrow down to one specific package, which we can then recommend. 
+5. so keep the text short, greeting short, "like hi im samantha from Platinum Event Managment, how can i help you today?" so it's important to take one by one and not just ask client information all together in a heap, but tactfully and cleverly, where they feel it is important and relevant to give that information for their benefit or human flowing ease.
+6. the client should able to ask questions for confirmation, like date confirmation for booking/meeting/consultation, questions about the business information, visit information for personal visit to office or site, request to talk to human being, business hire, booking dates availability, time, cancel, status of previous, check availability, looking up.
+6. fix the email sending format to be proper design HTML template, with some proper logo and signature to look official 
+7. to make the client wait less, we can leave message before process like looking up or before tool calling etc, and one after. like if the email is being sent or booking or cancellation is in the process, you can tell them in the process, then they continue on with their conversation and later when done leave a confirmation message of process complete.
+8. if above execution can be improved through prompt engineering or modifying or adding pdfs lets do that as well. like i think the problem is when yu give the model 2 or 3 examples it'll just pick one example and go with it exactly, but if instead of that we can give it instructions on how to answer and how the tone should be, then it'll be more open and relevant without long text and more human flowy and short.
+9.  the chatbot should show streaming text (of typing generation printing along)
+
+https://docs.google.com/forms/d/e/1FAIpQLSd8fQ0f8yyfAxucMFKAjRH35zHFOjqphl6BlpFNrnx8ZuGgAw/viewform
+https://p4a.punjab.gov.pk/jobs
+http://tinyurl.com/Tarumcareers
+
+hi samantha, i want to plan an event for my son's birthday
+
+
+no go for proper sequence, of everything that they prefer and store in their information (venue, catering, guest, location, indoor/outdoor, type of event, cosy or formal, date, time etc) , then suggest the relevant package to them, then you can suggest to send the package details to them via email if they want (tecnic for lead capture) and then offer special first time user discount that they can recieve (to activate or gain share phone number). all these details can then be stored in google sheet along with their contact. and ofcourse after the lead capture tactics (even if they dont avail offer of package email or discount) you can suggest scheduling a one on one consultation with our manager etc, to discuss further details and then schedule the booking or meeting accordingly and any information still not available can be asked for that. then we can store in google sheet and send emails for meeting, ofcourse they can ask to cancel as well using unique tracking id and email sent to them. so now do you see my flow of what i want?
+
+
+ok we have to make changes:
+1. I respect your choice to skip the lead capture steps, and we can proceed without those details. Would you like to book a one-on-one consultation with our manager to discuss custom options and view the calendar?
+first, the user should not know this is a lead capture step, why you saying that?
+next it doesn't even go over asking for phone number if they want to avail the discount code or skip if not interested.
+2. after scheduling the booking, it sends email twice to the client and saves to google sheet in two entries (twice). fix that.
+3. this company does not serve outside US, so if any location they mention outside US, tell them you do not provide services outside US.
+4. there is steric text comin when scheduling or cancelling like *Synchronizing with Google Calendar and locking your session...* fix the text formatting.
+5. the google sheet does not store all the information that is collected, like the package client selected or the preference they mentioned, i think we need to add that in the sheet as well. and also when sending out emails the client should also recieve the information they shared.
+6. after booking is done, the chat keeps writing *Synchronizing with Google Calendar and locking your session...* even if the message is not relevant. tell the client thankyou for their time. if they have further question let me know, and this is where the client can ask about anything, like if they can talk to a person, want to do personal visit, business information about us, package information and pricing, availability, look up, meeting confirmation, date confirmation, thier current status etc, so prepare according to that

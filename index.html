@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Platinum Workspace Console</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Modern custom scrollbar for consistent sleek layout */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #0f172a;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen flex flex-col items-center justify-center p-4">
+
+    <div class="w-full max-w-3xl bg-slate-800 rounded-xl shadow-2xl border border-slate-700 flex flex-col h-[85vh]">
+        <!-- Top Bar Header -->
+        <div class="p-4 bg-slate-950 rounded-t-xl border-b border-slate-700 flex justify-between items-center">
+            <div>
+                <h1 class="font-bold text-amber-500 tracking-wider text-xl">PLATINUM EVENT SYSTEMS</h1>
+                <p class="text-xs text-slate-400">Your personal guide</p>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="toggleModal('booking-modal')" class="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold px-3 py-1.5 rounded text-xs transition">Schedule Consultation</button>
+                <button onclick="toggleModal('cancel-modal')" class="bg-rose-600 hover:bg-rose-700 text-white font-bold px-3 py-1.5 rounded text-xs transition">Cancel Booking</button>
+            </div>
+        </div>
+
+        <!-- Conversational Feed Display -->
+        <div id="feed-box" class="flex-1 p-6 overflow-y-auto space-y-4 text-sm">
+            <div class="bg-slate-900/60 border border-slate-700 p-3 rounded-lg text-slate-300 max-w-[85%]">
+                Hi, I'm Samantha from Platinum Event Management. How can I help you today?
+            </div>
+        </div>
+
+        <!-- Chat Form Interface -->
+        <form id="interaction-form" class="p-4 bg-slate-950 rounded-b-xl border-t border-slate-700 flex gap-2">
+            <input id="user-msg-input" type="text" placeholder="Type here to query the verified knowledge base..." class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-4 text-sm text-slate-200 focus:outline-none focus:border-amber-500" required autocomplete="off">
+            <button type="submit" class="bg-amber-500 text-slate-950 font-bold px-6 rounded-lg hover:bg-amber-600 text-sm transition">Send</button>
+        </form>
+    </div>
+
+    <!-- --- APPOINTMENT BOOKING MODAL SHEET --- -->
+    <div id="booking-modal" class="hidden fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
+        <form id="booking-form" class="bg-slate-800 border border-slate-700 p-6 rounded-xl max-w-md w-full space-y-3">
+            <h3 class="text-amber-500 font-bold text-lg border-b border-slate-700 pb-2">Calendar Booking Engine</h3>
+            
+            <input id="b-name" type="text" placeholder="Full Name" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500" required>
+            <input id="b-email" type="email" placeholder="Email Address" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500" required>
+            <input id="b-phone" type="text" placeholder="Contact Number" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500" required>
+            
+            <label class="text-xs text-slate-400 block mb-1">Type of Event</label>
+            <select id="b-event-select" onchange="handleEventSelectChange(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500" required>
+                <option value="Wedding">Wedding</option>
+                <option value="Corporate Summit">Corporate Summit</option>
+                <option value="Birthday Party">Birthday Party</option>
+                <option value="Brand Launch">Brand Launch</option>
+                <option value="Other">Other...</option>
+            </select>
+
+            <input id="b-event-custom" type="text" placeholder="Specify event type..." class="hidden w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500">
+            
+            <div class="flex gap-2">
+                <input id="b-date" type="date" class="w-1/2 bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500" required>
+                <input id="b-time" type="time" class="w-1/2 bg-slate-900 border border-slate-700 rounded p-2 text-sm text-slate-200 focus:outline-none focus:border-amber-500" required>
+            </div>
+            
+            <div class="flex justify-end gap-2 pt-2">
+                <button type="button" onclick="toggleModal('booking-modal')" class="px-4 py-2 text-sm bg-slate-700 rounded hover:bg-slate-600">Close</button>
+                <button type="submit" class="px-4 py-2 text-sm bg-amber-500 text-slate-950 font-bold rounded hover:bg-amber-600">Confirm Booking</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- --- CANCELLATION MODAL SHEET --- -->
+    <div id="cancel-modal" class="hidden fixed inset-0 bg-black/70 flex items-center justify-center p-4">
+        <form id="cancel-form" class="bg-slate-800 border border-slate-700 p-6 rounded-xl max-w-md w-full space-y-3">
+            <h3 class="text-rose-500 font-bold text-lg border-b border-slate-700 pb-2">Cancel Existing Booking</h3>
+            <input id="c-track" type="text" placeholder="Tracking Number (PEM-XXXXX)" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm" required>
+            <input id="c-identity" type="text" placeholder="Registered Email or Phone Number" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-sm" required>
+            <div class="flex justify-end gap-2 pt-2">
+                <button type="button" onclick="toggleModal('cancel-modal')" class="px-4 py-2 text-sm bg-slate-700 rounded hover:bg-slate-600">Dismiss</button>
+                <button type="submit" class="px-4 py-2 text-sm bg-rose-600 text-white font-bold rounded hover:bg-rose-700">Submit Cancellation</button>
+            </div>
+        </form>
+    </div>
+
+    <script>
+        const feedBox = document.getElementById('feed-box');
+        const sessionToken = "token_" + Math.random().toString(36).substring(2, 11);
+        const backendUrl = "http://127.0.0.1:8000";
+
+        function toggleModal(id) {
+            document.getElementById(id).classList.toggle('hidden');
+        }
+
+        // Helper to format raw markdown dynamically into beautiful clean HTML
+        function formatMarkdown(text) {
+            let formatted = text
+                .replace(/\n/g, '<br>')
+                .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+                .replace(/\* ([^*<]+)/g, '<li class="ml-4 list-disc list-inside my-1">$1</li>');
+            return formatted;
+        }
+
+        function writeToFeed(text, origin) {
+            const el = document.createElement('div');
+            if (origin === 'user') {
+                el.className = "bg-amber-500 text-slate-950 font-medium p-3 rounded-lg max-w-[85%] ml-auto text-right shadow-md";
+                el.innerText = text;
+            } else {
+                el.className = "bg-slate-900 border border-slate-700 p-3 rounded-lg text-slate-200 max-w-[85%] shadow-md whitespace-pre-wrap";
+                el.innerHTML = formatMarkdown(text);
+            }
+            feedBox.appendChild(el);
+            feedBox.scrollTop = feedBox.scrollHeight;
+            return el;
+        }
+
+        // Updated Chat Form Submission with High-Speed Streaming Support
+        document.getElementById('interaction-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const inputNode = document.getElementById('user-msg-input');
+            const msg = inputNode.value.trim();
+            if(!msg) return;
+
+            writeToFeed(msg, 'user');
+            inputNode.value = '';
+
+            // Create placeholder bubble for bot stream output
+            const botBubble = writeToFeed('', 'bot');
+            
+            try {
+                const response = await fetch(`${backendUrl}/api/chat/stream`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ session_id: sessionToken, message: msg })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`Connection issue: ${response.status}`);
+                }
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder("utf-8");
+                let buffer = "";
+                let accumulatedText = "";
+
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split("\n\n");
+
+                    for (let i = 0; i < lines.length - 1; i++) {
+                        const line = lines[i].trim();
+                        if (line.startsWith("data: ")) {
+                            try {
+                                const parsed = JSON.parse(line.substring(6));
+                                if (parsed.text) {
+                                    accumulatedText += parsed.text;
+                                    // Live formatting updates 
+                                    botBubble.innerHTML = formatMarkdown(accumulatedText);
+                                    feedBox.scrollTop = feedBox.scrollHeight;
+                                }
+                            } catch (err) {
+                                console.warn("Failed parsing stream chunk:", err);
+                            }
+                        }
+                    }
+                    buffer = lines[lines.length - 1];
+                }
+            } catch (err) {
+                botBubble.innerHTML = `<span class="text-rose-500 font-semibold">⚠️ System Connection Error: ${err.message}</span>`;
+            }
+        });
+
+        // Show/Hide custom text input if 'Other' is selected
+        function handleEventSelectChange(val) {
+            const customInput = document.getElementById('b-event-custom');
+            if (val === 'Other') {
+                customInput.classList.remove('hidden');
+                customInput.setAttribute('required', 'true');
+            } else {
+                customInput.classList.add('hidden');
+                customInput.removeAttribute('required');
+            }
+        }
+
+        // Updated Booking Submit Event Handler
+        document.getElementById('booking-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const selectVal = document.getElementById('b-event-select').value;
+            const finalEventType = selectVal === 'Other' ? document.getElementById('b-event-custom').value : selectVal;
+
+            const payload = {
+                name: document.getElementById('b-name').value.trim(),
+                email: document.getElementById('b-email').value.trim(),
+                phone: document.getElementById('b-phone').value.trim(),
+                event_type: finalEventType.trim(),
+                event_date: document.getElementById('b-date').value,
+                event_time: document.getElementById('b-time').value
+            };
+
+            try {
+                const res = await fetch(`${backendUrl}/api/booking/schedule`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(payload)
+                });
+                
+                const data = await res.json();
+                
+                if (!res.ok) {
+                    throw new Error(data.detail || "This slot is already booked. Please choose another time.");
+                }
+
+                toggleModal('booking-modal');
+                writeToFeed(`🗓️ **Booking Confirmed!**\nTracking ID: **${data.tracking_id}**\n${data.details || ''}`, 'bot');
+            } catch (err) {
+                alert(`⚠️ Scheduling Failed: ${err.message}`);
+            }
+        });
+
+        // Cancellation Form Submission
+        document.getElementById('cancel-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const payload = {
+                tracking_id: document.getElementById('c-track').value,
+                verification_identity: document.getElementById('c-identity').value
+            };
+            try {
+                const res = await fetch(`${backendUrl}/api/booking/cancel`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                toggleModal('cancel-modal');
+                writeToFeed(data.message || data.detail, 'bot');
+            } catch (err) {
+                alert(`⚠️ Cancellation Failed: ${err.message}`);
+            }
+        });
+    </script>
+</body>
+</html>

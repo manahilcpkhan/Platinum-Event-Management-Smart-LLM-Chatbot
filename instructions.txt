@@ -15,9 +15,7 @@ ok we have to mak slight changes for improvement.
 8. if above execution can be improved through prompt engineering or modifying or adding pdfs lets do that as well. like i think the problem is when yu give the model 2 or 3 examples it'll just pick one example and go with it exactly, but if instead of that we can give it instructions on how to answer and how the tone should be, then it'll be more open and relevant without long text and more human flowy and short.
 9.  the chatbot should show streaming text (of typing generation printing along)
 
-https://docs.google.com/forms/d/e/1FAIpQLSd8fQ0f8yyfAxucMFKAjRH35zHFOjqphl6BlpFNrnx8ZuGgAw/viewform
-https://p4a.punjab.gov.pk/jobs
-http://tinyurl.com/Tarumcareers
+
 
 hi samantha, i want to plan an event for my son's birthday
 

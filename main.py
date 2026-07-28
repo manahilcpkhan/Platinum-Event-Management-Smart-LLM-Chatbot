@@ -29,8 +29,10 @@ from google_services import (
     get_booking_details_by_id,
     update_booking_field,
     send_booking_change_alert_to_admin,
+    append_ticket_note,
 )
 import tickets as ticket_module
+import packages as packages_module
 
 load_dotenv()
 
@@ -89,72 +91,6 @@ class EventEntities(BaseModel):
     vibe_style: Optional[str] = Field(None, description="Cosy, formal, playful, luxurious vibe")
     package_approved: Optional[bool] = Field(None, description="True if the user explicitly agrees to, accepts, or likes the proposed package")
 
-# def extract_entities_with_fallback(history_text: str, user_message: str, current_discovery: dict) -> dict:
-#     prompt = f"""
-#     You are an AI data extraction engine. Update the current profile based on the latest message.
-
-#     CURRENT SAVED PROFILE STATUS:
-#     - Client Name: {current_discovery.get('client_name') or 'Null'}
-#     - Event Type: {current_discovery.get('event_type') or 'Null'}
-#     - Guest Count: {current_discovery.get('guest_count') or 'Null'}
-#     - Location Preference: {current_discovery.get('location_pref') or 'Null'}
-#     - Indoor or Outdoor: {current_discovery.get('indoor_outdoor') or 'Null'}
-#     - Vibe/Style: {current_discovery.get('vibe_style') or 'Null'}
-
-#     CRITICAL DATE RULE:
-#     - The current year is 2026. If the user mentions a date like "25 July" or "August 2" without a year, you MUST assume and extract it as 2026 (e.g., "2026-07-25"). Never extract a past year.
-
-#     CRITICAL PARSING RULE:
-#     - If the user explicitly states they have no preference, are open to suggestions, or want your ideas for a missing field, set that specific key parameter to "Open to suggestions".
-#     - If they decline to give an email or phone during discovery (e.g., "no", "I don't want to", "skip", "no thanks"), set that field to "Declined" so we do not repeat ourselves.
-#     - If the user explicitly agrees to the package, says it sounds good, or says they want to proceed with it, set "package_approved" to true.
-
-#     History: {history_text}
-#     Latest Message: {user_message}
-#     """
-
-#     if gemini_model:
-#         try:
-#             response = gemini_model.generate_content(
-#                 prompt,
-#                 generation_config={
-#                     "response_mime_type": "application/json",
-#                     "response_schema": EventEntities
-#                 }
-#             )
-#             return json.loads(response.text.strip())
-#         except Exception as gemini_err:
-#             print(f"⚠️ [Extraction Fallback] Gemini failed: {gemini_err}. Trying Groq...")
-
-#     if groq_client:
-#         try:
-#             groq_prompt = prompt + """
-#             You MUST return a valid JSON object matching this schema exactly: {{
-#                 "name": string or null,
-#                 "email": string or null,
-#                 "phone": string or null,
-#                 "event_type": string or null,
-#                 "event_date": "YYYY-MM-DD" or null,
-#                 "event_time": "HH:MM" or null,
-#                 "tracking_id": string or null,
-#                 "cancel_identity": string or null,
-#                 "guest_count": string or null,
-#                 "location_pref": string or null,
-#                 "indoor_outdoor": string or null,
-#                 "vibe_style": string or null
-#             }}
-#             """
-#             response = groq_client.chat.completions.create(
-#                 model="llama-3.3-70b-versatile",
-#                 messages=[{"role": "user", "content": groq_prompt}],
-#                 response_format={"type": "json_object"},
-#                 temperature=0.0
-#             )
-#             return json.loads(response.choices[0].message.content.strip())
-#         except Exception as groq_err:
-#             print(f"❌ [Extraction Critical Error] Both engines failed: {groq_err}")
-            
-#     return {}
 
 # Plain JSON-schema dict for Gemini's response_schema.
 # IMPORTANT: We deliberately do NOT pass the EventEntities Pydantic class directly.
@@ -267,7 +203,7 @@ def extract_entities_with_fallback(history_text: str, user_message: str, current
 # so a bug or format change here can't regress the already-fragile booking
 # extraction schema, and vice versa.
 
-SUPPORT_CLASSIFICATION_KEYS = ["is_support_request", "category", "issue_description", "wants_human", "wants_status_check", "mentioned_ticket_id", "emotional_severity", "escalation_signal", "wants_booking_change", "wants_discount_help"]
+SUPPORT_CLASSIFICATION_KEYS = ["is_support_request", "category", "issue_description", "wants_human", "wants_status_check", "mentioned_ticket_id", "emotional_severity", "escalation_signal", "wants_booking_change", "wants_discount_help", "wants_cancellation", "wants_booking_status_check"]
 
 def classify_support_request(history_text: str, user_message: str) -> dict:
     """
@@ -297,7 +233,8 @@ def classify_support_request(history_text: str, user_message: str) -> dict:
 
     You MUST return a single JSON object using EXACTLY these keys:
     is_support_request, category, issue_description, wants_human, wants_status_check,
-    mentioned_ticket_id, emotional_severity, escalation_signal, wants_booking_change, wants_discount_help
+    mentioned_ticket_id, emotional_severity, escalation_signal, wants_booking_change, wants_discount_help,
+    wants_cancellation, wants_booking_status_check
 
     Valid values for "category" (use the exact key, not the label): {category_list}
 
@@ -332,7 +269,17 @@ def classify_support_request(history_text: str, user_message: str) -> dict:
       detail (see wants_booking_change below), still summarize the complaint/grievance part here
       — the change request is tracked separately.
     - wants_human: true if the user explicitly asks to speak to a human/manager/real person.
-    - wants_status_check: true if asking about an EXISTING ticket's status, not creating a new one.
+    - wants_status_check: true ONLY if asking about an EXISTING SUPPORT TICKET's status (a
+      complaint/issue previously logged, referenced by a "TICK-" style ID or described as "my
+      ticket"/"my complaint"). Do NOT set this for questions about a booking/consultation itself.
+    - wants_booking_status_check: true if asking whether a BOOKING/CONSULTATION is confirmed, or
+      asking for its date/time/details (e.g. "is my booking confirmed", "what date is my
+      consultation", "did my layout request get approved", "check my booking status"). This is
+      DISTINCT from wants_status_check — a support ticket and a booking are different records
+      with different IDs (TICK-xxx vs PEM-xxx), and mixing them up shows the wrong information
+      to the client. If the message could plausibly mean either, prefer
+      wants_booking_status_check unless a "TICK-" style ID or the word "ticket"/"complaint" is
+      explicitly mentioned.
     - mentioned_ticket_id: literal ticket ID string if mentioned (e.g. "TICK-8F3A2C"), else null.
     - emotional_severity: one of "none", "mild", "moderate", "high" — how upset/frustrated the
       client currently sounds, based on word choice, tone, and content (a child crying, harsh
@@ -354,12 +301,19 @@ def classify_support_request(history_text: str, user_message: str) -> dict:
       next time, but I won't pay extra"), set this to false and let is_support_request/category
       handle it as a complaint instead — the grievance takes priority over the incidental change
       mention, since the complaint needs to be heard and resolved first.
+      CRITICAL: if the user wants to CANCEL, CLEAR, or REMOVE an existing booking/slot entirely
+      (not modify a detail within it), that is wants_cancellation, NOT wants_booking_change — even
+      if they explain a reason like "our date moved" or "we don't need it anymore". Cancelling a
+      booking and changing a detail within a booking are different actions; do not conflate them.
+    - wants_cancellation: true if the user explicitly wants to cancel, remove, clear, or free up
+      an existing booking/consultation slot — regardless of the reason given. This is mutually
+      exclusive with wants_booking_change: cancelling the whole booking is never a "change".
     - wants_discount_help: true if the user reports a discount/promo code not applying, being
       rejected, or a related billing/checkout problem specifically about a CODE (not a general
       billing dispute or double-charge, which should be billing_discount category instead).
 
     Example of correctly formatted output:
-    {{"is_support_request": true, "category": "vendor_quality", "issue_description": "The menu served didn't match what the family had chosen, and their son was upset enough to cry during the event.", "wants_human": false, "wants_status_check": false, "mentioned_ticket_id": null, "emotional_severity": "high", "escalation_signal": false, "wants_booking_change": false, "wants_discount_help": false}}
+    {{"is_support_request": true, "category": "vendor_quality", "issue_description": "The menu served didn't match what the family had chosen, and their son was upset enough to cry during the event.", "wants_human": false, "wants_status_check": false, "mentioned_ticket_id": null, "emotional_severity": "high", "escalation_signal": false, "wants_booking_change": false, "wants_discount_help": false, "wants_cancellation": false, "wants_booking_status_check": false}}
 
     Recent conversation history: {history_text}
     Latest user message: {user_message}
@@ -493,8 +447,10 @@ def _default_booking_change_data() -> dict:
         "confirmed_by_client": False,  # client confirmed this IS their booking
         "change_type": None,           # key into ticket_module.CHANGE_FEE_POLICY
         "change_value": None,          # the new value requested (e.g. new menu choice)
+        "awaiting_change_value": False,  # tracks whether we've asked for change_value and are waiting on the answer
         "quoted_fee": None,
         "fee_confirmed": False,
+        "awaiting_ticket_redirect_confirm": False,
     }
 
 def _default_discount_help_data() -> dict:
@@ -504,6 +460,15 @@ def _default_discount_help_data() -> dict:
     return {
         "code_provided": None,
         "retry_explained": False,
+    }
+
+def _default_booking_status_data() -> dict:
+    """Single source of truth for a blank booking_status_data dict — tracks
+    the 'is my booking confirmed / what's my date and time' self-service
+    lookup flow, kept entirely separate from support ticket status checks
+    since bookings (PEM-xxx) and tickets (TICK-xxx) are different records."""
+    return {
+        "lookup_tracking_id": None,
     }
 
 def handle_post_booking_tasks_enriched(booking_data: dict, tracking_id: str, disc_data: dict):
@@ -526,8 +491,9 @@ def handle_post_booking_tasks_enriched(booking_data: dict, tracking_id: str, dis
         "setup_style": disc_data.get("indoor_outdoor"),
         "atmosphere_vibe": disc_data.get("vibe_style"),
         "event_manager": assigned_manager,
-        "menu_selection": booking_data.get("chosen_package") or "Standard",
-        "extra_charges_total": "0",
+        "package": booking_data.get("chosen_package") or "Standard",
+        "modifications": "",
+        "charges_modification": "0",
     }
     
     try:
@@ -539,7 +505,7 @@ def handle_post_booking_tasks_enriched(booking_data: dict, tracking_id: str, dis
         spec_summary = (
             f"\n\n--- YOUR BESPOKE EVENT SPECIFICATIONS ---\n"
             f"Celebration Profile: {enriched_row['event_type']}\n"
-            f"Chosen Package: {enriched_row['menu_selection']}\n"
+            f"Chosen Package: {enriched_row['package']}\n"
             f"Expected Attendance: {enriched_row['guest_count']} guests\n"
             f"Target Location: {enriched_row['location_pref']}\n"
             f"Venue Layout: {enriched_row['setup_style']}\n"
@@ -621,6 +587,8 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                 "vibe_style": None,
                 "package_proposed": False,
                 "proposed_package_name": None,
+                "declined_package_names": [],
+                "package_approved_confirmed": False,
                 "email_sent_opt": False,
                 "discount_claimed": False,
                 "booking_declined": False,
@@ -629,6 +597,9 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             "support_data": _default_support_data(),
             "booking_change_data": _default_booking_change_data(),
             "discount_help_data": _default_discount_help_data(),
+            "booking_status_data": _default_booking_status_data(),
+            "last_ticket_id": None,
+            "last_ticket_open_for_notes": False,
             "chat_history": []
         }
 
@@ -640,8 +611,18 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
     user_msg_lower = user_msg.lower()
 
     # Global intent mapping flags
-    is_asking_status_or_lookup = any(word in user_msg_lower for word in ["confirm", "scheduled", "check my slot", "status", "verify", "my booking", "my consultation", "lookup", "id"])
-    is_asking_general_qa = any(word in user_msg_lower for word in ["package", "detail", "tell me more", "included", "price", "cost", "options", "hours", "person", "visit", "business", "information", "available", "availability", "how much"])
+    # FIXED: previously used bare substring matching (e.g. "id" in user_msg),
+    # which matched inside ordinary words like "inside", "wide", "said",
+    # "decided" — a real, serious bug that silently tripped status/lookup
+    # detection on completely unrelated messages. Using word-boundary-aware
+    # matching for short/ambiguous tokens like "id" prevents this.
+    import re as _re_intent
+    def _contains_word(text: str, word: str) -> bool:
+        if " " in word:
+            return word in text  # multi-word phrases are safe as substrings
+        return _re_intent.search(rf"\b{_re_intent.escape(word)}\b", text) is not None
+    is_asking_status_or_lookup = any(_contains_word(user_msg_lower, w) for w in ["confirm", "scheduled", "check my slot", "status", "verify", "my booking", "my consultation", "lookup", "id"])
+    is_asking_general_qa = any(_contains_word(user_msg_lower, w) for w in ["package", "detail", "tell me more", "included", "price", "cost", "options", "hours", "person", "visit", "business", "information", "available", "availability", "how much"])
     
     # 1. Capture the last question asked by Samantha from history logs to anchor extraction context
     last_bot_question = ""
@@ -711,7 +692,12 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
     elif extracted.get("phone") == "Declined":
         disc["discount_claimed"] = True  # they were asked and declined; don't ask again
         
-    # Break out of loop constraints gracefully if asking lookups/info
+    # Break out of loop constraints gracefully if asking lookups/info.
+    # SCOPE GUARD: this must NEVER touch support_ticket_loop, booking_change_loop,
+    # discount_help_loop, or cancellation_loop — only booking_loop. A prior bug
+    # class involved these dedicated loops silently losing their stage mid-flow;
+    # keeping this condition narrowly scoped (and explicit about it) prevents
+    # that from recurring here.
     if (is_asking_status_or_lookup or is_asking_general_qa) and state["stage"] == "booking_loop":
         state["stage"] = "info_gathering"
 
@@ -742,8 +728,35 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
         and not state["support_data"].get("contact_email")
         and not state["support_data"].get("contact_phone")
     )
-    _dedicated_loop_stages = ("support_ticket_loop", "booking_change_loop", "discount_help_loop")
-    _should_classify = (state["stage"] not in _dedicated_loop_stages) or _in_early_support_stage
+    _dedicated_loop_stages = ("support_ticket_loop", "booking_change_loop", "discount_help_loop", "cancellation_loop", "booking_status_loop")
+    # FIXED (again): a bare "yes"/"no" reply to the package fit-check question
+    # ("Does this fit what you're looking for?") has zero standalone context
+    # for the support/change/discount classifier to reason about — it was
+    # hallucinating booking-change or booking-status intent from these short,
+    # context-free replies (e.g. "no" alone routed to booking_change_loop).
+    # ROOT CAUSE OF THE REPEAT FAILURE: this guard previously checked
+    # disc.get("package_proposed"), but that flag is only ever SET inside
+    # the funnel state machine further down in this same function — which
+    # runs AFTER this routing block, once per turn. So on the turn
+    # replying to the very FIRST pitch, package_proposed was still False
+    # here (it hadn't been updated yet this turn), and the guard silently
+    # failed to protect exactly the case it was meant to catch. Detect "a
+    # package was just shown" directly from last_bot_question instead,
+    # which reflects the true state of the conversation regardless of
+    # where in this turn's execution we are.
+    import re as _re_pkg_guard
+    _a_package_was_just_shown_guard = bool(_re_pkg_guard.search(r"Package:\s*", last_bot_question))
+    _reply_clean_guard = user_msg.strip().lower().rstrip(".!?")
+    _clear_yes_no_words = {
+        "no", "nope", "nah", "not really", "not quite", "not this one", "no thanks", "not for me",
+        "yes", "yeah", "yep", "sure", "sounds good", "perfect", "great", "love it", "that works", "i like it", "this works",
+    }
+    _awaiting_package_fit_answer = (
+        _a_package_was_just_shown_guard
+        and (extracted.get("package_approved") is None or _reply_clean_guard in _clear_yes_no_words)
+        and len(user_msg.split()) <= 6
+    )
+    _should_classify = ((state["stage"] not in _dedicated_loop_stages) or _in_early_support_stage) and not _awaiting_package_fit_answer
 
     # CODE-LEVEL GUARD (not just a prompt instruction): a message that ONLY
     # expresses intent to complain — "I'd like to file a complaint", "I have
@@ -772,7 +785,21 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
     if _should_classify:
         support_classification = classify_support_request("\n".join(state["chat_history"][-6:]), user_msg)
 
-        if support_classification.get("wants_discount_help") and state["stage"] not in _dedicated_loop_stages:
+        if support_classification.get("wants_cancellation") and state["stage"] not in _dedicated_loop_stages:
+            # Highest precedence: cancelling a booking is a clean, unambiguous
+            # action that must never be absorbed into wants_booking_change
+            # (e.g. "cancel my slot because our date moved" was previously
+            # misread as a date-change request and routed to
+            # booking_change_loop instead of cancellation_loop).
+            state["stage"] = "cancellation_loop"
+        elif support_classification.get("wants_booking_status_check") and state["stage"] not in _dedicated_loop_stages:
+            # Distinct from wants_status_check (support ticket status) — a
+            # booking/consultation confirmation check is a different record
+            # (PEM-xxx) from a support ticket (TICK-xxx). Routing this into
+            # support_ticket_loop previously risked confusing the two.
+            state["stage"] = "booking_status_loop"
+            state["booking_status_data"] = _default_booking_status_data()
+        elif support_classification.get("wants_discount_help") and state["stage"] not in _dedicated_loop_stages:
             state["stage"] = "discount_help_loop"
             state["support_data"] = _default_support_data()
         elif support_classification.get("wants_booking_change") and state["stage"] not in _dedicated_loop_stages:
@@ -805,27 +832,65 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                 sd["is_escalation"] = True
             sd["emotional_severity"] = support_classification.get("emotional_severity", "none")
 
-    _protected_stages = ("support_ticket_loop", "booking_change_loop", "discount_help_loop")
+    _protected_stages = ("support_ticket_loop", "booking_change_loop", "discount_help_loop", "cancellation_loop", "booking_status_loop")
     if state["stage"] != "post_booking_completed":
-        booking_triggers = ["book", "schedule", "appointment", "reserve"]
-        # IMPORTANT: soft affirmative words like "yes"/"sure"/"ok" must only
-        # trigger booking once the funnel has actually reached the final
-        # manager-consultation prompt (email AND phone/discount resolved,
-        # AND we've asked if they'd like to proceed to the manager). Gating
-        # on package_proposed alone let a "sure" to any earlier question
-        # (like the email ask) prematurely jump into booking_loop.
+        # FIXED: previously "book"/"schedule"/"appointment"/"reserve" fired
+        # unconditionally with NO funnel-completion gate — so "I'd like to
+        # BOOK an event for my brother's anniversary" (the very first
+        # message) skipped discovery and package recommendation entirely and
+        # jumped straight into booking_loop asking for a name. The funnel
+        # must actually be complete (package shown + email/phone resolved +
+        # manager consultation asked) before ANY booking trigger — including
+        # the base word "book" — is allowed to start booking_loop. A mention
+        # of wanting to eventually book an event is normal early conversation,
+        # not a request to skip straight to the calendar.
         funnel_reached_booking_prompt = (
             bool(disc.get("package_proposed"))
             and bool(disc.get("email_sent_opt"))
             and bool(disc.get("discount_claimed"))
             and bool(disc.get("manager_consultation_asked"))
         )
+        booking_triggers = ["schedule", "appointment", "reserve", "consultation"] if funnel_reached_booking_prompt else []
         if funnel_reached_booking_prompt:
-            booking_triggers.extend(["yes", "sure", "ok", "okay", "yep", "yeah", "let's do it", "consultation"])
+            booking_triggers.extend(["book", "yes", "sure", "ok", "okay", "yep", "yeah", "let's do it"])
         if any(word in user_msg_lower for word in booking_triggers) and not is_asking_status_or_lookup and state["stage"] not in _protected_stages:
             state["stage"] = "booking_loop"
         elif any(word in user_msg_lower for word in ["cancel", "delete reservation", "remove slot"]) and state["stage"] not in _protected_stages:
             state["stage"] = "cancellation_loop"
+
+    # ====================================================
+    # 📝 POST-TICKET FOLLOW-UP NOTE CAPTURE
+    # ====================================================
+    # Per instruction: after a ticket is logged, the client may send further
+    # detail about the SAME complaint in a later message. Rather than losing
+    # that (or forcing it into a brand new ticket/discovery flow), capture it
+    # into the ticket's "Additional Notes" column if nothing else has already
+    # claimed this turn (no new dedicated loop triggered, still plain
+    # info_gathering) and the message reads as real additional content.
+    if (
+        state["stage"] == "info_gathering"
+        and state.get("last_ticket_open_for_notes")
+        and state.get("last_ticket_id")
+        and _message_describes_real_issue(user_msg)
+    ):
+        async def append_note_stream():
+            try:
+                appended = append_ticket_note(state["last_ticket_id"], user_msg.strip())
+            except Exception as e:
+                print(f"⚠️ Ticket note append failed: {e}")
+                appended = False
+            # Close the window after one use — this is meant to catch the
+            # immediate "oh, and also..." follow-up right after a ticket is
+            # created, not to silently intercept every future message as a
+            # ticket note for the rest of the conversation.
+            CONVERSATION_STATES[session_id]["last_ticket_open_for_notes"] = False
+            if appended:
+                note_resp = f"Got it, I've added that detail to Ticket {state['last_ticket_id']} for our team. Anything else?"
+            else:
+                note_resp = "Noted — I wasn't able to attach that to the ticket record just now, but I've got it here if you'd like to add anything else."
+            state["chat_history"].append(f"Samantha: {note_resp}")
+            yield f"data: {json.dumps({'text': note_resp})}\n\n"
+        return StreamingResponse(append_note_stream(), media_type="text/event-stream")
 
 
 
@@ -928,7 +993,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                         CONVERSATION_STATES[session_id]["stage"] = "info_gathering"
                         response_text += (
                             " To cancel it, tell me you'd like to cancel, then provide the exact "
-                            "Tracking ID and the exact email or phone number used on that booking."
+                            "Tracking ID used on that booking."
                         )
                 
                 yield f"data: {json.dumps({'text': response_text})}\n\n"
@@ -956,77 +1021,91 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
         if extracted.get("tracking_id") and isinstance(extracted.get("tracking_id"), str):
             state["cancellation_data"]["tracking_id"] = extracted["tracking_id"]
 
-        # If we already have a known email/phone on file from earlier in the
-        # conversation (booking_data), use it automatically instead of making
-        # the user repeat something we already captured.
-        if not state["cancellation_data"]["identifier"]:
-            already_known_ident = state["booking_data"].get("email") or state["booking_data"].get("phone")
-            if already_known_ident:
-                state["cancellation_data"]["identifier"] = already_known_ident
-
-        # Basic sanity check on the identifier: it must actually look like an
-        # email or a phone number. Previously any extracted phrase (even a
-        # non-identity sentence like "cancel the previous one") was accepted
-        # as-is and sent straight to cancel_calendar_event, which was always
-        # going to fail identity verification and leave the user stuck with
-        # no way to correct it.
-        # NOTE: Groq's extractor can return non-string values here (e.g. True
-        # when the user says "it's the same as before") since there's no
-        # strict schema enforcement — always coerce/guard before calling
-        # string methods, or a single odd reply 500s the whole endpoint.
-        def _looks_like_email_or_phone(val) -> bool:
-            if not isinstance(val, str):
-                return False
-            v = val.strip()
-            if "@" in v and "." in v.split("@")[-1]:
-                return True
-            digits = "".join(ch for ch in v if ch.isdigit())
-            return len(digits) >= 7
-
-        candidate_ident = extracted.get("cancel_identity")
-        if candidate_ident and _looks_like_email_or_phone(candidate_ident):
-            state["cancellation_data"]["identifier"] = candidate_ident
-        elif candidate_ident is True or (isinstance(candidate_ident, str) and candidate_ident.strip().lower() in ["same", "same as before", "it's the same", "same one"]):
-            # User said something like "same as before" instead of repeating
-            # the value. Fall back to whichever contact info we already have
-            # on file from earlier in the conversation.
-            known_ident = state["booking_data"].get("email") or state["booking_data"].get("phone")
-            if known_ident:
-                state["cancellation_data"]["identifier"] = known_ident
+        # Also try to pull a PEM-shaped Tracking ID directly out of this
+        # message in case the extractor missed it (e.g. a bare ID reply).
+        if not state["cancellation_data"]["tracking_id"]:
+            import re as _re_cancel
+            tid_match = _re_cancel.search(r"PEM-[A-Z0-9]{4,6}", user_msg.upper())
+            if tid_match:
+                state["cancellation_data"]["tracking_id"] = tid_match.group(0)
 
         c_id = state["cancellation_data"]["tracking_id"]
-        c_ident = state["cancellation_data"]["identifier"]
 
         if not c_id:
             c1_text = 'May I please have your unique Tracking ID to free up the slot?'
             state["chat_history"].append(f"Samantha: {c1_text}")
             async def c1(): yield f"data: {json.dumps({'text': c1_text})}\n\n"
             return StreamingResponse(c1(), media_type="text/event-stream")
-        elif not c_ident:
-            c2_text = 'Please specify the Email or Phone Number linked to that booking record (not a description — the actual email address or phone number).'
-            state["chat_history"].append(f"Samantha: {c2_text}")
-            async def c2(): yield f"data: {json.dumps({'text': c2_text})}\n\n"
-            return StreamingResponse(c2(), media_type="text/event-stream")
         else:
             async def process_cancellation():
                 release_json = json.dumps({'text': '⏳ Processing cancellation and updating records...\n\n'})
                 yield f"data: {release_json}\n\n"
-                result = cancel_calendar_event(c_id, c_ident)
+                result = cancel_calendar_event(c_id)
                 if result["status"] == "success":
                     response_text = f"❌ Cancellation Verified. Booking slot {c_id} has been cleared from our systems."
                     CONVERSATION_STATES[session_id]["stage"] = "info_gathering"
                     CONVERSATION_STATES[session_id]["cancellation_data"] = {"tracking_id": None, "identifier": None}
                 else:
-                    # Keep the tracking ID (it may still be correct) but clear the
-                    # bad identifier so the user gets asked again instead of the
-                    # same wrong value being silently retried forever.
                     response_text = (
-                        f"⚠️ {result.get('message')} Please double-check and re-enter the exact email or "
-                        f"phone number on that booking, or reply 'cancel' to start over."
+                        f"⚠️ {result.get('message')} Please double-check the Tracking ID and try again, "
+                        f"or reply 'cancel' to start over."
                     )
-                    CONVERSATION_STATES[session_id]["cancellation_data"]["identifier"] = None
+                    CONVERSATION_STATES[session_id]["cancellation_data"]["tracking_id"] = None
                 yield f"data: {json.dumps({'text': response_text})}\n\n"
             return StreamingResponse(process_cancellation(), media_type="text/event-stream")
+
+    # ====================================================
+    # 📅 STATE 2b-2: BOOKING STATUS CHECK LOOP
+    # ====================================================
+    # Kept entirely separate from support_ticket_loop's status check —
+    # a booking (PEM-xxx) and a support ticket (TICK-xxx) are different
+    # records, and conflating "is my booking confirmed" with "what's the
+    # status of my complaint" would show the client the wrong information.
+    elif state["stage"] == "booking_status_loop":
+        bsd = state["booking_status_data"]
+
+        if not bsd.get("lookup_tracking_id"):
+            import re as _re_bsl
+            tid_match = _re_bsl.search(r"PEM-[A-Z0-9]{4,6}", user_msg.upper())
+            if tid_match:
+                bsd["lookup_tracking_id"] = tid_match.group(0)
+            else:
+                ask_tid = "Sure — could you share your booking Tracking ID (looks like PEM-XXXXX) so I can check on that?"
+                state["chat_history"].append(f"Samantha: {ask_tid}")
+                async def ask_tid_stream(): yield f"data: {json.dumps({'text': ask_tid})}\n\n"
+                return StreamingResponse(ask_tid_stream(), media_type="text/event-stream")
+
+        async def check_booking_status():
+            try:
+                found = get_booking_details_by_id(bsd["lookup_tracking_id"])
+            except Exception as e:
+                print(f"⚠️ Booking status lookup failed: {e}")
+                found = None
+
+            if found:
+                resp = (
+                    f"📋 **Booking Status**\n\n"
+                    f"**Event Type:** {found.get('event_type', 'N/A')}\n"
+                    f"**Tracking ID:** `{found['tracking_id']}`\n"
+                    f"**Status:** {found.get('status', 'N/A')}\n"
+                    f"**Guest:** {found.get('guest_count', 'N/A')}\n"
+                    f"**Location:** {found.get('location_pref', 'N/A')}\n"
+                    f"**Setup:** {found.get('setup_style', 'N/A')}\n"
+                    f"**Ambiance:** {found.get('atmosphere_vibe', 'N/A')}\n"
+                    f"**Event Manager:** {found.get('event_manager', 'Unassigned')}\n"
+                    f"**Package:** {found.get('package', 'Standard')}\n"
+                    f"**Booking Date:** {found.get('event_date', 'N/A')}\n"
+                    f"**Booking Time:** {found.get('event_time', 'N/A')}\n\n"
+                    f"Let me know if you'd like to change anything."
+                )
+            else:
+                resp = f"I couldn't find a booking matching '{bsd['lookup_tracking_id']}' — mind double-checking the Tracking ID?"
+
+            CONVERSATION_STATES[session_id]["stage"] = "info_gathering"
+            CONVERSATION_STATES[session_id]["booking_status_data"] = _default_booking_status_data()
+            state["chat_history"].append(f"Samantha: {resp}")
+            yield f"data: {json.dumps({'text': resp})}\n\n"
+        return StreamingResponse(check_booking_status(), media_type="text/event-stream")
 
     # ====================================================
     # 🎟️ STATE 2c: DISCOUNT CODE SELF-SERVICE LOOP
@@ -1070,7 +1149,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             dh["retry_explained"] = True
             explain_text = (
                 f"The code {dh['code_provided']} should give you {code_info['percent_off']}% off — "
-                f"{ticket_module.PAYMENT_GATEWAY_INSTRUCTIONS} Could you try that and let me know if it works now?"
+                f"{ticket_module.PAYMENT_GATEWAY_INSTRUCTIONS}"
             )
             state["chat_history"].append(f"Samantha: {explain_text}")
             async def explain_stream(): yield f"data: {json.dumps({'text': explain_text})}\n\n"
@@ -1121,7 +1200,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             resolved_text = (
                 f"Sorry about that — here's a one-time replacement code you can use instead: {replacement} "
                 f"(same {code_info['percent_off']}% off). Enter it the same way at checkout via Flywire. "
-                f"If this one still doesn't apply, just let me know and I'll get a human on it."
+                f"If this one still doesn't apply, let me know and I'll get our Finance Officer on it."
             )
             state["stage"] = "info_gathering"
             state["discount_help_data"] = _default_discount_help_data()
@@ -1177,7 +1256,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             if found_booking:
                 bc["matched_booking"] = found_booking
             else:
-                ask_lookup = "Sure — could you share the email, phone number, or Tracking ID on the booking so I can pull it up?"
+                ask_lookup = "Sure — could you share the Tracking ID on the booking so I can pull it up?"
                 state["chat_history"].append(f"Samantha: {ask_lookup}")
                 async def ask_lookup_stream(): yield f"data: {json.dumps({'text': ask_lookup})}\n\n"
                 return StreamingResponse(ask_lookup_stream(), media_type="text/event-stream")
@@ -1193,7 +1272,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             elif any(w in user_msg_lower for w in deny_words):
                 state["stage"] = "info_gathering"
                 state["booking_change_data"] = _default_booking_change_data()
-                no_match_text = "My apologies — let's start over. Could you double check the email or phone number on the correct booking?"
+                no_match_text = "My apologies — let's start over. Could you double check the Tracking ID on the correct booking?"
                 state["chat_history"].append(f"Samantha: {no_match_text}")
                 async def no_match_stream(): yield f"data: {json.dumps({'text': no_match_text})}\n\n"
                 return StreamingResponse(no_match_stream(), media_type="text/event-stream")
@@ -1230,7 +1309,36 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                 return StreamingResponse(ask_change_stream(), media_type="text/event-stream")
 
             bc["change_type"] = detected_type
-            bc["change_value"] = user_msg.strip()
+            # BUGFIX: previously bc["change_value"] was set to user_msg here —
+            # but user_msg at this point is just the CATEGORY they picked
+            # ("venue/location"), not what they actually want it changed TO.
+            # That meaningless category string was then committed straight to
+            # the Sheets row as if it were the real new value. Now we ask a
+            # dedicated follow-up for the actual new value before proceeding.
+
+        # ---- Step 3b: ask what the new value should actually be ----
+        if bc.get("change_type") and not bc.get("change_value"):
+            # BUGFIX: the question below was being asked every single turn
+            # because nothing ever captured the user's reply into
+            # bc["change_value"] afterward — there was no assignment at all,
+            # so the condition never became false and the same question
+            # repeated forever regardless of what the user answered.
+            if bc.get("awaiting_change_value"):
+                # This turn IS the answer to the question we just asked.
+                bc["change_value"] = user_msg.strip()
+            else:
+                value_prompts = {
+                    "menu_selection": "What would you like the menu changed to?",
+                    "guest_count_increase": "What's the new guest count you'd like?",
+                    "location_change": "What venue or location would you like instead?",
+                    "date_time_change": "What new date and/or time would you like?",
+                    "vibe_style_change": "What theme or style would you like instead?",
+                }
+                ask_value = value_prompts.get(bc["change_type"], "What would you like the new value to be?")
+                bc["awaiting_change_value"] = True
+                state["chat_history"].append(f"Samantha: {ask_value}")
+                async def ask_value_stream(): yield f"data: {json.dumps({'text': ask_value})}\n\n"
+                return StreamingResponse(ask_value_stream(), media_type="text/event-stream")
 
         # ---- Step 4: quote the fee and get explicit agreement ----
         if bc.get("quoted_fee") is None:
@@ -1238,25 +1346,63 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             bc["quoted_fee"] = fee
             policy_label = ticket_module.CHANGE_FEE_POLICY.get(bc["change_type"], {}).get("label", "This change")
             if fee > 0:
-                fee_text = f"{policy_label} carries an additional charge of ${fee:.2f}. Would you like to go ahead with that?"
+                fee_text = f"Changing this to '{bc['change_value']}' carries an additional charge of ${fee:.2f}. Would you like to go ahead with that?"
             else:
-                fee_text = f"{policy_label} — no additional charge applies. Shall I go ahead and apply this?"
+                fee_text = f"Changing this to '{bc['change_value']}' — no additional charge applies. Shall I go ahead and apply this?"
             state["chat_history"].append(f"Samantha: {fee_text}")
             async def fee_stream(): yield f"data: {json.dumps({'text': fee_text})}\n\n"
             return StreamingResponse(fee_stream(), media_type="text/event-stream")
 
         if not bc.get("fee_confirmed"):
             affirm_words = ["yes", "sure", "ok", "okay", "go ahead", "confirm", "agreed", "yep"]
-            deny_words = ["no", "don't", "cancel", "nevermind"]
+            deny_words = ["no", "don't", "cancel", "nevermind", "refuse", "not paying", "won't pay"]
+
+            if bc.get("awaiting_ticket_redirect_confirm"):
+                # This turn answers "would you like this raised as a
+                # support ticket instead?" from the previous turn.
+                if any(w in user_msg_lower for w in affirm_words) and not any(w in user_msg_lower for w in deny_words):
+                    state["stage"] = "support_ticket_loop"
+                    sd = state["support_data"]
+                    sd["category"] = "billing_discount"
+                    sd["issue_description"] = (
+                        f"Client declined the ${bc['quoted_fee']:.2f} surcharge for a "
+                        f"{ticket_module.CHANGE_FEE_POLICY.get(bc['change_type'], {}).get('label', 'booking change')} "
+                        f"request on Tracking ID {booking.get('tracking_id')}, and would like this reviewed."
+                    )
+                    sd["contact_name"] = booking.get("name")
+                    sd["contact_email"] = booking.get("email")
+                    sd["contact_phone"] = booking.get("phone")
+                    sd["apology_given"] = True
+                    sd["details_asked_count"] = 1
+                    sd["details_captured"] = True
+                    state["booking_change_data"] = _default_booking_change_data()
+                    handoff_text = "Understood — I'll get this over to our team to review. Could you share your booking Tracking ID so I can pull up your details?"
+                    state["chat_history"].append(f"Samantha: {handoff_text}")
+                    async def ticket_redirect_stream(): yield f"data: {json.dumps({'text': handoff_text})}\n\n"
+                    return StreamingResponse(ticket_redirect_stream(), media_type="text/event-stream")
+                else:
+                    state["stage"] = "info_gathering"
+                    state["booking_change_data"] = _default_booking_change_data()
+                    declined_text = "No problem — no changes have been made. Let me know if there's anything else you'd like."
+                    state["chat_history"].append(f"Samantha: {declined_text}")
+                    async def declined_stream2(): yield f"data: {json.dumps({'text': declined_text})}\n\n"
+                    return StreamingResponse(declined_stream2(), media_type="text/event-stream")
+
             if any(w in user_msg_lower for w in affirm_words) and not any(w in user_msg_lower for w in deny_words):
                 bc["fee_confirmed"] = True
             else:
-                state["stage"] = "info_gathering"
-                state["booking_change_data"] = _default_booking_change_data()
-                declined_text = "No problem — I won't make that change. Let me know if there's anything else you'd like."
-                state["chat_history"].append(f"Samantha: {declined_text}")
-                async def declined_stream(): yield f"data: {json.dumps({'text': declined_text})}\n\n"
-                return StreamingResponse(declined_stream(), media_type="text/event-stream")
+                # Per instruction: don't just silently drop the change when
+                # they refuse the surcharge — ask if they'd like it raised
+                # as a support ticket instead. No update is made either way
+                # unless they explicitly agree to the fee or the ticket path.
+                bc["awaiting_ticket_redirect_confirm"] = True
+                redirect_prompt = (
+                    f"No problem, I won't apply that charge — and no changes have been made to your booking. "
+                    f"Would you like me to raise this as a support ticket for our team to review instead?"
+                )
+                state["chat_history"].append(f"Samantha: {redirect_prompt}")
+                async def redirect_stream(): yield f"data: {json.dumps({'text': redirect_prompt})}\n\n"
+                return StreamingResponse(redirect_stream(), media_type="text/event-stream")
 
         # ---- Step 5: commit to Sheets and notify admin ----
         async def commit_change_stream():
@@ -1264,13 +1410,49 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             yield f"data: {json.dumps({'text': processing_text})}\n\n"
 
             tracking_id = booking.get("tracking_id")
-            new_total_charges = float(booking.get("extra_charges_total", "0") or 0) + (bc["quoted_fee"] or 0)
+            new_total_charges = float(booking.get("charges_modification", "0") or 0) + (bc["quoted_fee"] or 0)
             policy_label = ticket_module.CHANGE_FEE_POLICY.get(bc["change_type"], {}).get("label", "Change")
 
+            # BUGFIX: previously only menu_selection ever had its new value
+            # written anywhere — location, guest count, date/time, and theme
+            # changes silently updated NOTHING except the charges total, so
+            # the client was charged a fee for a change that never actually
+            # got applied to their record. Also fixed against the CONFIRMED
+            # exact column mapping (A-R): N=Package, O=Modifications,
+            # P=Charges(modification), Q=Booking_Date, R=Booking_Time —
+            # charges were previously being written to the wrong column (O
+            # instead of P), and there was no "Modifications" tracking at all.
+            change_column_map = {
+                "menu_selection": "N",        # Package column
+                "guest_count_increase": "I",  # Guest column
+                "location_change": "J",       # Location column
+                "vibe_style_change": "L",     # Ambiance column
+                "date_time_change": None,     # handled separately below (splits across Q/R)
+            }
+
             try:
-                if bc["change_type"] == "menu_selection":
-                    update_booking_field(tracking_id, "N", bc["change_value"])
-                update_booking_field(tracking_id, "O", str(new_total_charges))
+                target_column = change_column_map.get(bc["change_type"])
+                if target_column:
+                    update_booking_field(tracking_id, target_column, bc["change_value"])
+                elif bc["change_type"] == "date_time_change":
+                    # date/time changes may include both a date and a time in
+                    # one free-text answer — write the whole value to
+                    # Booking_Date (Q) and leave Booking_Time (R) as-is
+                    # rather than guessing a split that could corrupt a
+                    # cleanly-formatted time value.
+                    update_booking_field(tracking_id, "Q", bc["change_value"])
+
+                # Log this change into the Modifications column (O), per
+                # instruction — appended alongside any prior modification
+                # notes rather than overwriting them.
+                existing_mods = str(booking.get("modifications", "") or "").strip()
+                mod_timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+                new_mod_note = f"[{mod_timestamp}] {policy_label} → {bc['change_value']}"
+                combined_mods = f"{existing_mods}\n{new_mod_note}" if existing_mods else new_mod_note
+                update_booking_field(tracking_id, "O", combined_mods)
+
+                # Charges(modification) is confirmed column P, not O.
+                update_booking_field(tracking_id, "P", str(new_total_charges))
             except Exception as update_err:
                 print(f"⚠️ Booking change commit failed (continuing anyway): {update_err}")
 
@@ -1282,8 +1464,12 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
 
             fee_note = f" A charge of ${bc['quoted_fee']:.2f} has been added to your total." if bc["quoted_fee"] else ""
             response_text = (
-                f"All set — I've updated your booking ({tracking_id}) with this change.{fee_note} "
-                f"Your event manager, {booking.get('event_manager', 'our team')}, has been notified as well."
+                f"✅ **Booking Customization Updated**\n\n"
+                f"**Tracking ID:** `{tracking_id}`\n"
+                f"**Change Applied:** {policy_label} → {bc['change_value']}\n"
+                f"**Assigned Manager:** {booking.get('event_manager', 'System Assigned Team')}\n"
+                f"**Surcharge / Fee Status:** {fee_note if fee_note else 'No additional fees applied'}\n\n"
+                f"I've committed these updates to your active record and alerted your assigned manager. Is there anything else you'd like to adjust?"
             )
 
             CONVERSATION_STATES[session_id]["stage"] = "info_gathering"
@@ -1338,9 +1524,13 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                 details = get_ticket_details_by_id(candidate_id)
                 if details:
                     resp = (
-                        f"Here's where things stand: {details['ticket_id']} is currently {details['status']}, "
-                        f"priority {details['priority']}, with {details['team']} handling it."
-                    )
+                    f"🎫 **Ticket Status Overview**\n\n"
+                    f"**Ticket ID:** `{details['ticket_id']}`\n"
+                    f"**Current Status:** {details['status']}\n"
+                    f"**Priority Level:** {details['priority']}\n"
+                    f"**Assigned Team:** {details['team']}\n\n"
+                    f"Your care is our priority — our customer service team will reach out to you shortly!"
+                )
                 else:
                     resp = f"I couldn't find a ticket matching '{candidate_id}' — mind double-checking the ID for me?"
                 CONVERSATION_STATES[session_id]["stage"] = "info_gathering"
@@ -1397,18 +1587,18 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                 # ID, folded into this same message so there's no dead-end
                 # turn with nothing for the user to respond to.
                 apology_text = (
-                    "I'm so sorry — let's get this in front of the right person immediately. "
-                    "Could you share your booking Tracking ID (looks like PEM-XXXXX) so I can pull up your details right away?"
+                    "I'm so sorry — let's get this in front of our Chief Customer Care immediately. "
+                    "Could you share your booking Tracking ID (looks like PEM-XXXXX) so I can pull up your event details right away?"
                 )
             elif severity in ("high", "moderate"):
                 apology_text = (
-                    "I'm so sorry to hear that — that's not the experience we want for you or your family at all. "
-                    "Could you walk me through a little more of what happened, so I can make sure it's handled properly?"
+                    "I'm sorry to hear that — it is certainly not the standard of service "
+                    "we strive to deliver. Could you please share a few more details about what exactly occurred?"
                 )
             else:
                 apology_text = (
-                    "Thank you for telling me, and I'm sorry that happened. Could you share a bit more detail "
-                    "so I can help get this looked into properly?"
+                    "Thank you for telling me, and I sincerely apologize for the inconvenience. Could you share a bit more detail "
+                    "so I can help get this resolved immediately?"
                 )
             state["chat_history"].append(f"Samantha: {apology_text}")
             async def apology_stream(): yield f"data: {json.dumps({'text': apology_text})}\n\n"
@@ -1432,7 +1622,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             if tid_match:
                 sd["lookup_tracking_id"] = tid_match.group(0)
             else:
-                tid_prompt = "To pull up your event details, could you share your booking Tracking ID (looks like PEM-XXXXX)?"
+                tid_prompt = "I understand your frustration. On behalf of Platinum Event Management, I sincerely apologize.\n\n To make things right, I need to notify our Customer Care Officer immediately!\n Could you please share your **Booking Tracking ID** linked to your reservation?"
                 state["chat_history"].append(f"Samantha: {tid_prompt}")
                 async def ask_tid(): yield f"data: {json.dumps({'text': tid_prompt})}\n\n"
                 return StreamingResponse(ask_tid(), media_type="text/event-stream")
@@ -1461,7 +1651,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                 # gets folded into that same final response.
             else:
                 # Couldn't find it by that ID — fall back to asking for email/phone directly.
-                no_match_prompt = "I couldn't find that Tracking ID — no worries, could you share the email or phone number on the booking instead?"
+                no_match_prompt = "I couldn't find that Tracking ID — no worries, could you share the email on the booking instead?"
                 state["chat_history"].append(f"Samantha: {no_match_prompt}")
                 async def no_match_prompt_stream(): yield f"data: {json.dumps({'text': no_match_prompt})}\n\n"
                 return StreamingResponse(no_match_prompt_stream(), media_type="text/event-stream")
@@ -1487,7 +1677,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                     sd["matched_booking_summary"] = f"{fallback_found.get('event_type', 'event')} booking (status: {fallback_found.get('status', 'unknown')})"
                     sd["linked_event_manager"] = fallback_found.get("event_manager")
             else:
-                contact_prompt = "And what email or phone number is on the booking, so our team can follow up with you?"
+                contact_prompt = "And what email is on the booking, so our team can follow up with you?"
                 state["chat_history"].append(f"Samantha: {contact_prompt}")
                 async def ask_contact(): yield f"data: {json.dumps({'text': contact_prompt})}\n\n"
                 return StreamingResponse(ask_contact(), media_type="text/event-stream")
@@ -1528,13 +1718,13 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
             # leaves the user with nothing to say but "ok".
             found_line = ""
             if sd.get("has_matching_booking"):
-                manager_bit = f", with {sd['linked_event_manager']} listed as your event manager" if sd.get("linked_event_manager") else ""
-                found_line = f"\n **Assigned Manager:** {manager_bit} (from our system records)"
+                manager_bit = f" {sd['linked_event_manager']}" if sd.get("linked_event_manager") else ""
+                found_line = f"\n **Assigned Event Manager:** {manager_bit} (from our system records)"
 
             if ticket["is_escalation"]:
                 response_text = (
                     f"This has been marked top priority — Ticket {ticket['ticket_id']} — and our team will reach out "
-                    f"within 15 minutes.{found_line} Is there anything else about this you'd like me to note before they call?"
+                    f"within 15 minutes.{found_line} \n Is there anything else I can assist you with?"
                 )
             else:
                 # response_text = (
@@ -1546,12 +1736,14 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                     f"🎫 **Support Ticket Created**\n\n"
                     f" **Ticket ID:** `{ticket['ticket_id']}`\n"
                     f" **Assigned Team:** {ticket['team']}\n"
-                    f" **Response SLA:** Within {ticket['response_sla']}\n"
+                    f" **Response Time:** Within {ticket['response_sla']}\n"
                     f"{found_line}\n\n"
-                    f"Please let me know if any of these details look incorrect, or if there's anything else I can assist you with today!"
+                    f"The respective team has been notified and will reach out to you soon! Thankyou for your cooperation."
                 )
 
             CONVERSATION_STATES[session_id]["stage"] = "info_gathering"
+            CONVERSATION_STATES[session_id]["last_ticket_id"] = ticket["ticket_id"]
+            CONVERSATION_STATES[session_id]["last_ticket_open_for_notes"] = True
             CONVERSATION_STATES[session_id]["support_data"] = _default_support_data()
             state["chat_history"].append(f"Samantha: {response_text}")
             yield f"data: {json.dumps({'text': response_text})}\n\n"
@@ -1620,7 +1812,7 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
     # which field is next — compute it deterministically in code (same pattern
     # as the booking loop) and force the model to ask about that exact field.
     field_question_map = {
-        "Client Name": "Ask how you may address them or what you should call them — never phrase this as a blunt 'what is your name'.",
+        "Client Name": "Ask how you may address them.",
         "Event Type": "Ask what type of event this is (e.g. wedding, corporate, social).",
         "Guest Count": "Ask how many guests are expected.",
         "Location Preference": "Ask what city, neighborhood, or general location they prefer for the venue.",
@@ -1647,8 +1839,41 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
         # and re-asking about the email brochure after it was declined.
         # funnel_phase is now computed deterministically in code from
         # disc's tracking flags, and each phase gets ONE specific directive.
-        if is_valid_entity(extracted.get("package_approved")) and extracted.get("package_approved") is True:
-            disc["package_proposed"] = True
+        # BUGFIX: package_proposed was previously only ever set to True when
+        # the package was APPROVED (package_approved is True) — never when
+        # it was merely PITCHED for the first time. That meant a "no" reply
+        # to the very first package pitch fell into the "if not
+        # package_proposed" branch below (since it was still False), which
+        # silently re-triggered a fresh package_pitch instead of processing
+        # the decline — so declined_package_names never got populated and
+        # the exact same package could be shown again. Detect whether a
+        # package was actually just shown, independent of approval status,
+        # by checking if the bot's last message contains a "Package:" line.
+        import re as _re_pkg_shown
+        a_package_was_just_shown = bool(_re_pkg_shown.search(r"Package:\s*", last_bot_question))
+
+        if a_package_was_just_shown:
+            disc["package_proposed"] = True  # a package has now genuinely been shown at least once
+
+        # DETERMINISTIC OVERRIDE: this exact "did the user say yes/no to the
+        # package we just pitched" pattern has now failed via LLM extraction
+        # more than once (a "no" reply wasn't reliably read back as
+        # package_approved: false, causing the decline to be silently
+        # missed and the same package re-shown). Since this is a short,
+        # unambiguous, well-defined case, resolve it directly in code when a
+        # package was just shown and the reply is a clean yes/no — do not
+        # depend on the LLM extractor for this specific judgment anymore.
+        resolved_package_approved = extracted.get("package_approved")
+        if a_package_was_just_shown:
+            reply_clean = user_msg.strip().lower().rstrip(".!?")
+            no_words = {"no", "nope", "nah", "not really", "not quite", "not this one", "no thanks", "not for me"}
+            yes_words = {"yes", "yeah", "yep", "sure", "sounds good", "perfect", "great", "love it", "that works", "i like it", "this works"}
+            if reply_clean in no_words or reply_clean.startswith("no "):
+                resolved_package_approved = False
+            elif reply_clean in yes_words:
+                resolved_package_approved = True
+
+        if is_valid_entity(resolved_package_approved) and resolved_package_approved is True:
             # Capture the package name from the bot's own last message (which
             # stated it in the required "Package: <name>" format), so it can
             # be saved into booking_data once the user reaches booking.
@@ -1656,15 +1881,32 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
                 import re as _re_pkg
                 pkg_match = _re_pkg.search(r"Package:\s*([^\n|]+)", last_bot_question)
                 if pkg_match:
-                    disc["proposed_package_name"] = pkg_match.group(1).strip()
+                    # Strip markdown bold/asterisks so this matches the plain
+                    # package names used in packages.py's registry/exclusion.
+                    disc["proposed_package_name"] = pkg_match.group(1).strip().strip("*").strip()
+            disc["package_approved_confirmed"] = True
 
         if not disc.get("package_proposed"):
             funnel_phase = "package_pitch"
-        elif extracted.get("package_approved") is False:
+        elif resolved_package_approved is False:
             # They explicitly said no to the pitched package this turn.
+            # Capture the declined name into a running list BEFORE clearing
+            # proposed_package_name, so the retry's exclusion list actually
+            # has something to exclude.
+            import re as _re_pkg2
+            declined_match = _re_pkg2.search(r"Package:\s*([^\n|]+)", last_bot_question)
+            if declined_match:
+                declined_name = declined_match.group(1).strip().strip("*").strip()
+                if declined_name not in disc.get("declined_package_names", []):
+                    disc.setdefault("declined_package_names", []).append(declined_name)
             disc["package_proposed"] = False  # force a new pitch next turn
             disc["proposed_package_name"] = None
             funnel_phase = "package_declined_retry"
+        elif not disc.get("package_approved_confirmed"):
+            # A package has been shown but the user hasn't yet given a clear
+            # yes/no this turn (e.g. asked a clarifying question instead) —
+            # stay in the pitch phase rather than skipping ahead.
+            funnel_phase = "package_pitch"
         elif not disc.get("email_sent_opt"):
             funnel_phase = "lead_email"
         elif not disc.get("discount_claimed"):
@@ -1681,28 +1923,41 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
 
         funnel_directive_map = {
             "package_pitch": (
-                "NEXT ACTION (MANDATORY): Present exactly ONE matching package. Format it EXACTLY like this "
-                "structure: start the line with 'Package: <package name>', then on new lines list 3-5 short "
-                "bullet points covering guest capacity, menu style, décor/theme, duration, and location/venue "
-                "(only the ones with real info in RELEVANT FACTS — do not invent numbers). Keep the whole "
-                "message concise. End with a warm, brief question asking if this fits what they're looking "
-                "for. Do NOT mention email, brochure, phone, discount, or booking in this turn. Do NOT "
-                "present a second package in this same message."
+                "NEXT ACTION (MANDATORY): Present exactly the ONE package given in RELEVANT FACTS below — it has "
+                "already been verified to fit this client's guest count, do not substitute a different package. "
+                "Format it EXACTLY like this structure, with NO blank lines between items (each line starts "
+                "immediately on the next line, single line breaks only):\n"
+                "**Package: <package name>**\n"
+                "- **Guest capacity:** <the exact capacity, e.g. 'Up to 180 standing'>\n"
+                "- **Menu style:** <short phrase>\n"
+                "- **Décor/theme:** <break this into 2-3 short sub-items separated by commas, not one long dense "
+                "clause — pick out the 2-3 most distinctive elements rather than restating the entire inclusions list>\n"
+                "- **Venue:** <venue name>\n"
+                "Use ONLY the exact details given in RELEVANT FACTS (never alter, round, or invent the capacity "
+                "number). If RELEVANT FACTS says no package fits, say so honestly in plain prose and offer a "
+                "custom proposal/consultation instead — do not use the bulleted format in that case. End with a "
+                "warm, brief question asking if this fits what they're looking for. Do NOT mention email, "
+                "brochure, phone, discount, or booking in this turn. Do NOT present a second package in this "
+                "same message."
             ),
             "package_declined_retry": (
-                "NEXT ACTION (MANDATORY): The user wasn't drawn to the previous package. Present exactly ONE "
-                "DIFFERENT package this time, using the SAME format: start with 'Package: <package name>', "
-                "then 3-5 short bullet points (capacity, menu, décor, duration, location). End with a brief, "
-                "warm question asking if this one feels like a better fit. Do NOT mention email, brochure, "
-                "phone, discount, or booking in this turn. Do NOT present more than one package."
+                "NEXT ACTION (MANDATORY): The user wasn't drawn to the previous package. RELEVANT FACTS now gives "
+                "a DIFFERENT package that also fits their guest count — present ONLY that one, using the EXACT "
+                "same structure as above (bold 'Package: <name>' header line, then bold-labeled bullets for "
+                "Guest capacity / Menu style / Décor-theme broken into short sub-items / Venue, no blank lines "
+                "between items). Use ONLY the exact details given (never alter, round, or invent the capacity "
+                "number). If RELEVANT FACTS says no package fits, say so honestly in plain prose and offer a "
+                "custom proposal instead. End with a brief, warm question asking if this one feels like a better "
+                "fit. Do NOT mention email, brochure, phone, discount, or booking in this turn. Do NOT present "
+                "more than one package."
             ),
             "lead_email": (
                 "NEXT ACTION (MANDATORY): The user liked the package. Warmly ask if they'd like a brochure "
                 "with more details sent to their email. Do NOT mention phone or discount in this turn."
             ),
             "lead_phone": (
-                "NEXT ACTION (MANDATORY): The user declined or skipped giving an email. Offer the 10% "
-                "discount code EBPLATINUM10 in exchange for their phone number. Ask ONLY for their phone "
+                "NEXT ACTION (MANDATORY): The user declined or skipped giving an email. Offer the exclusive "
+                "5% discount code EBPLATINUM10 on Decor Setup in exchange for their phone number. Ask ONLY for their phone "
                 "number this turn."
             ),
             "manager_consultation_prompt": (
@@ -1744,11 +1999,12 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
     STRICT OPERATIONAL RULES:
     1. CONTEXTUAL ANALYSIS: Analyze the latest 'User Query' against the 'Current System Data'. If the user provides an answer to a question you just asked (like a raw number for guest count, a name, or a setting), consider that variable captured.
     2. ONE STEP AT A TIME: Follow the NEXT ACTION instruction above exactly, and ONLY that instruction — it already tells you the single thing to say or ask this turn. Do not combine it with other funnel steps (e.g. don't ask about email in the same turn as the package pitch).
-    3. NATURAL ACKNOWLEDGMENT, NEVER A RECAP: When confirming you've captured a detail, use a short, warm word or two — "Got it", "Wonderful", "Noted", "Understood", varying which one you use — and then move straight to the next question. Do NOT restate the value they just gave you (never say "your name is X" or "200 guests, noted" or repeat back what they said in any form) — just acknowledge briefly and move on, the way a real person naturally would, not like a form confirming a field.
-    4. HUMAN PHRASING FOR PERSONAL DETAILS: When you need the client's name, never ask "what is your name" — instead ask something warmer and more natural, like "How may I address you?" or "What should I call you?", varying the phrasing naturally rather than reusing the exact same line every time.
-    5. BREVITY: Keep responses to 2-3 sentences maximum, EXCEPT for a package pitch, which may use the structured bullet format described in the NEXT ACTION instruction above (name line + a few short bullets) — that structure is the one allowed exception to plain prose. Do not use asterisks (*) for emphasis.
+    3. NATURAL ACKNOWLEDGMENT, NEVER A RECAP: When confirming you've captured a detail, use a short, warm word or two — "Got it", "Wonderful", "Noted", "Understood", varying which one you use — and then move straight to the next question. Do NOT restate the value they just gave you (never say "your name is X" or "200 guests, noted" or "We've already noted that your special day is a wedding" or repeat back what they said in any form). Also do NOT restate or reference your OWN previous question back to them (never say "How may I address you is already taken care of" or any variant that echoes the question you just asked) — just acknowledge briefly and move straight into the NEXT ACTION's new question, the way a real person naturally would, not like a form confirming a field.
+    4. HUMAN PHRASING FOR PERSONAL DETAILS: When you need the client's name, never ask "what is your name" — instead ask something warmer, concise and more natural, like "How may I address you?".
+    5. BREVITY: Keep responses to 2 sentences maximum, EXCEPT for a package pitch, which may use the structured bullet format described in the NEXT ACTION instruction above (name line + a few short bullets) — that structure is the one allowed exception to plain prose. Do not use asterisks (*) for emphasis.
     6. TONE: Speak the way a warm, attentive, professional human coordinator would on a call — natural, unhurried, and genuinely present — not like a scripted bot filling in form fields. Vary your phrasing turn to turn so nothing feels templated.
     7. EXTRA FILTER: If the user asks an irrelevant question, politely decline to answer and steer back to the conversation at hand.
+    8. USE THEIR NAME: Once the client's name has been captured (see Current State Profile — Client Name), address them by it naturally in your messages going forward (e.g. in the package pitch question, or when checking in) — don't just capture it and never use it again.
     """
 
     if state["stage"] == "post_booking_completed":
@@ -1795,7 +2051,36 @@ async def chat_endpoint_stream(payload: ChatRequest, background_tasks: Backgroun
         )
 
     # Dynamic RAG Search query execution based on state completion
-    if not missing_discovery or is_asking_general_qa:
+    if funnel_phase in ("package_pitch", "package_declined_retry"):
+        # FIXED: previously this ran pure vector search over the packages
+        # PDF, which has no concept of numeric capacity constraints — it
+        # could confidently retrieve a semantically on-topic package (e.g.
+        # "Emerald Rustic Estate Wedding Bundle") whose capacity (200) was
+        # actually smaller than the client's guest count (300), and the LLM
+        # had no way to know that mismatch existed. Package selection for a
+        # known guest count now goes through match_packages_by_criteria(),
+        # which does real integer comparison (guest_count <= capacity)
+        # before anything is ever shown to the LLM.
+        already_pitched = disc.get("declined_package_names", []) + ([disc["proposed_package_name"]] if disc.get("proposed_package_name") else [])
+        fitting_packages = packages_module.match_packages_by_criteria(
+            guest_count=disc.get("guest_count"),
+            event_type=disc.get("event_type"),
+            exclude_names=already_pitched,
+        )
+        if fitting_packages:
+            # Present the smallest sufficient match — closest real fit, not
+            # just whatever RAG happened to retrieve.
+            retrieved_context = packages_module.format_package_for_prompt(fitting_packages[0])
+        else:
+            # No package in the registry can actually fit this guest count —
+            # tell the LLM explicitly so it says so honestly instead of
+            # presenting an undersized package as if it were suitable.
+            retrieved_context = (
+                "NO STANDARD PACKAGE FITS THIS GUEST COUNT. Do not present any of the standard packages as a fit. "
+                "Instead, let the client know their group size calls for a custom proposal, and offer to arrange "
+                "a consultation with our events team to design a bespoke plan for their guest count."
+            )
+    elif not missing_discovery or is_asking_general_qa:
         search_query = f"{disc['event_type']} {disc['guest_count']} guests {disc['location_pref']} {disc['indoor_outdoor']} {disc['vibe_style']}"
         retrieved_context = query_rag_pipeline(search_query)
     else:

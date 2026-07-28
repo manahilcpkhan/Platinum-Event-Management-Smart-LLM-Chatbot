@@ -1,4 +1,5 @@
 import os
+import re
 import datetime
 from google.oauth2.service_account import Credentials
 from googleapiclient.discovery import build
@@ -35,9 +36,14 @@ def log_lead_to_sheets(lead_data: dict):
         creds = get_google_credentials()
         service = build("sheets", "v4", credentials=creds).spreadsheets()
         
-        # Log all 12 original metrics plus 3 new columns (M: Event Manager,
-        # N: Menu Selection, O: Extra Charges Total) added to support
-        # manager assignment at booking time and self-service change requests.
+        # Confirmed exact column mapping (A-R):
+        # A Timestamp, B Name, C Email, D Phone, E Company, F Event Type,
+        # G Tracking ID, H Status, I Guest, J Location, K Setup, L Ambiance,
+        # M event_manager, N Package, O Modifications, P Charges(modification),
+        # Q Booking_Date, R Booking_Time.
+        # BUGFIX: previous version had no "Modifications" column at all (a
+        # genuinely separate field from "Package"), and wrote the charge
+        # total to the wrong column (O) instead of the correct P.
         row_values = [
             datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             lead_data.get("name", "N/A"),
@@ -52,14 +58,17 @@ def log_lead_to_sheets(lead_data: dict):
             lead_data.get("setup_style", "N/A"),
             lead_data.get("atmosphere_vibe", "N/A"),
             lead_data.get("event_manager", "Unassigned"),
-            lead_data.get("menu_selection", "Standard"),
-            lead_data.get("extra_charges_total", "0"),
+            lead_data.get("package", "Standard"),
+            lead_data.get("modifications", ""),
+            lead_data.get("charges_modification", "0"),
+            lead_data.get("event_date", "N/A"),
+            lead_data.get("event_time", "N/A"),
         ]
         
         body = {"values": [row_values]}
         service.values().append(
             spreadsheetId=SPREADSHEET_ID,
-            range="Sheet1!A:O",  # Expanded range to support extra columns
+            range="Sheet1!A:R",  # Confirmed exact range through column R
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body=body
@@ -79,7 +88,7 @@ def has_active_booking(email: str, phone: str) -> bool:
         
         result = service.values().get(
             spreadsheetId=SPREADSHEET_ID,
-            range="Sheet1!A:O"
+            range="Sheet1!A:R"
         ).execute()
         
         rows = result.get("values", [])
@@ -138,12 +147,15 @@ def get_booking_details_by_id(tracking_id: str) -> Optional[dict]:
         
         result = service.values().get(
             spreadsheetId=SPREADSHEET_ID,
-            range="Sheet1!A:O"
+            range="Sheet1!A:R"
         ).execute()
         
         rows = result.get("values", [])
         for row in rows:
             if len(row) >= 8 and row[6].strip().upper() == tracking_id.strip().upper():
+                # Confirmed exact indices: 12=event_manager, 13=Package,
+                # 14=Modifications, 15=Charges(modification), 16=Booking_Date,
+                # 17=Booking_Time.
                 return {
                     "timestamp": row[0],
                     "name": row[1],
@@ -157,8 +169,11 @@ def get_booking_details_by_id(tracking_id: str) -> Optional[dict]:
                     "setup_style": row[10] if len(row) > 10 else "N/A",
                     "atmosphere_vibe": row[11] if len(row) > 11 else "N/A",
                     "event_manager": row[12] if len(row) > 12 else "Unassigned",
-                    "menu_selection": row[13] if len(row) > 13 else "Standard",
-                    "extra_charges_total": row[14] if len(row) > 14 else "0",
+                    "package": row[13] if len(row) > 13 else "Standard",
+                    "modifications": row[14] if len(row) > 14 else "",
+                    "charges_modification": row[15] if len(row) > 15 else "0",
+                    "event_date": row[16] if len(row) > 16 else "N/A",
+                    "event_time": row[17] if len(row) > 17 else "N/A",
                 }
         return None
     except Exception as e:
@@ -181,7 +196,7 @@ def find_booking_by_contact(email: Optional[str] = None, phone: Optional[str] = 
 
         result = service.values().get(
             spreadsheetId=SPREADSHEET_ID,
-            range="Sheet1!A:O"
+            range="Sheet1!A:R"
         ).execute()
 
         rows = result.get("values", [])
@@ -218,8 +233,11 @@ def find_booking_by_contact(email: Optional[str] = None, phone: Optional[str] = 
             "setup_style": chosen[10] if len(chosen) > 10 else "N/A",
             "atmosphere_vibe": chosen[11] if len(chosen) > 11 else "N/A",
             "event_manager": chosen[12] if len(chosen) > 12 else "Unassigned",
-            "menu_selection": chosen[13] if len(chosen) > 13 else "Standard",
-            "extra_charges_total": chosen[14] if len(chosen) > 14 else "0",
+            "package": chosen[13] if len(chosen) > 13 else "Standard",
+            "modifications": chosen[14] if len(chosen) > 14 else "",
+            "charges_modification": chosen[15] if len(chosen) > 15 else "0",
+            "event_date": chosen[16] if len(chosen) > 16 else "N/A",
+            "event_time": chosen[17] if len(chosen) > 17 else "N/A",
         }
     except Exception as e:
         print(f"Failed to find booking by contact info: {e}")
@@ -236,7 +254,7 @@ def update_booking_field(tracking_id: str, column_letter: str, new_value: str) -
 
         result = service.values().get(
             spreadsheetId=SPREADSHEET_ID,
-            range="Sheet1!A:O"
+            range="Sheet1!A:R"
         ).execute()
 
         rows = result.get("values", [])
@@ -268,7 +286,8 @@ TICKETS_SHEET_NAME = "SupportTickets"
 TICKETS_HEADER_ROW = [
     "Timestamp", "Ticket ID", "Category", "Priority", "Team",
     "Response SLA", "Resolution SLA", "Client Name", "Client Email",
-    "Client Phone", "Issue Description", "Status", "Is Escalation", "Chat Summary"
+    "Client Phone", "Issue Description", "Status", "Is Escalation", "Chat Summary",
+    "Additional Notes"
 ]
 
 
@@ -315,11 +334,12 @@ def log_ticket_to_sheets(ticket: dict) -> bool:
             ticket.get("status", "OPEN"),
             "YES" if ticket.get("is_escalation") else "NO",
             ticket.get("chat_summary", "N/A"),
+            "",  # Additional Notes — starts empty, appended to later via append_ticket_note()
         ]
 
         service.values().append(
             spreadsheetId=SPREADSHEET_ID,
-            range=f"{TICKETS_SHEET_NAME}!A:N",
+            range=f"{TICKETS_SHEET_NAME}!A:O",
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body={"values": [row_values]}
@@ -341,7 +361,7 @@ def get_ticket_details_by_id(ticket_id: str) -> Optional[dict]:
 
         result = service.values().get(
             spreadsheetId=SPREADSHEET_ID,
-            range=f"{TICKETS_SHEET_NAME}!A:N"
+            range=f"{TICKETS_SHEET_NAME}!A:O"
         ).execute()
 
         rows = result.get("values", [])
@@ -373,7 +393,7 @@ def update_ticket_status(ticket_id: str, new_status: str) -> bool:
 
         result = service.values().get(
             spreadsheetId=SPREADSHEET_ID,
-            range=f"{TICKETS_SHEET_NAME}!A:N"
+            range=f"{TICKETS_SHEET_NAME}!A:O"
         ).execute()
 
         rows = result.get("values", [])
@@ -390,6 +410,45 @@ def update_ticket_status(ticket_id: str, new_status: str) -> bool:
         return False
     except Exception as e:
         print(f"Failed to update ticket status: {e}")
+        return False
+
+
+def append_ticket_note(ticket_id: str, note_text: str) -> bool:
+    """Appends additional client-provided information to a ticket's
+    'Additional Notes' column (O), after it's already been logged — for
+    when a client sends more detail about their complaint after the ticket
+    was created. Preserves any existing notes rather than overwriting them,
+    each new note timestamped and stacked underneath the previous ones."""
+    try:
+        creds = get_google_credentials()
+        service = build("sheets", "v4", credentials=creds).spreadsheets()
+        _ensure_tickets_sheet_exists(service)
+
+        result = service.values().get(
+            spreadsheetId=SPREADSHEET_ID,
+            range=f"{TICKETS_SHEET_NAME}!A:O"
+        ).execute()
+
+        rows = result.get("values", [])
+        for idx, row in enumerate(rows):
+            if len(row) > 1 and row[1].strip().upper() == ticket_id.strip().upper():
+                row_number = idx + 1
+                existing_note = row[14] if len(row) > 14 else ""
+                timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+                new_note_line = f"[{timestamp}] {note_text}"
+                combined_note = f"{existing_note}\n{new_note_line}" if existing_note else new_note_line
+
+                service.values().update(
+                    spreadsheetId=SPREADSHEET_ID,
+                    range=f"{TICKETS_SHEET_NAME}!O{row_number}",
+                    valueInputOption="USER_ENTERED",
+                    body={"values": [[combined_note]]}
+                ).execute()
+                return True
+        print(f"Ticket {ticket_id} not found for note append.")
+        return False
+    except Exception as e:
+        print(f"Failed to append ticket note: {e}")
         return False
 
 
@@ -463,8 +522,8 @@ def verify_and_book_calendar_event(booking_data: dict, tracking_id: str):
             return {"status": "error", "message": "This specific time slot is already occupied. Please request a different timeframe."}
             
         event_body = {
-            'summary': f"Platinum Consult - {clean_name}",
-            'description': f"Tracking ID: {tracking_id}\\nEmail: {clean_email}\\nPhone: {clean_phone}\\nEvent Type: {clean_event_type}",
+            'summary': f"Platinum Consult - {clean_name} ({tracking_id})",
+            'description': f"Tracking ID: {tracking_id}\nEmail: {clean_email}\nPhone: {clean_phone}\nEvent Type: {clean_event_type}",
             'start': {'dateTime': start_dt.isoformat(), 'timeZone': TARGET_TIMEZONE},
             'end': {'dateTime': end_dt.isoformat(), 'timeZone': TARGET_TIMEZONE},
             'guestsCanInviteOthers': False,
@@ -485,8 +544,10 @@ def verify_and_book_calendar_event(booking_data: dict, tracking_id: str):
         return {"status": "error", "message": f"Calendar scheduling failed: {str(e)}"}
 
 
-def cancel_calendar_event(tracking_id: str, identifier: str):
-    # \"\"\"Searches for an event containing the Tracking ID, extracts client details for email, and deletes it.\"\"\"
+def cancel_calendar_event(tracking_id: str):
+    # \"\"\"Searches for an event containing the Tracking ID, extracts client details for email, and deletes it.
+    # NOTE: per explicit instruction, this no longer requires a second-factor identity check
+    # (email/phone) — the Tracking ID alone is treated as sufficient authorization to cancel.\"\"\"
     try:
         creds = get_google_credentials()
         service = build("calendar", "v3", credentials=creds)
@@ -498,26 +559,27 @@ def cancel_calendar_event(tracking_id: str, identifier: str):
         ).execute()
         
         events = events_result.get("items", [])
+        print(f"🔎 Calendar search for '{tracking_id}' returned {len(events)} event(s).")
         if not events:
             return {"status": "error", "message": "No reservation found matching that Tracking ID."}
             
         target_event = events[0]
         description = target_event.get("description", "")
         summary = target_event.get("summary", "")
-        
-        if identifier.lower() not in description.lower() and identifier.lower() not in summary.lower():
-            return {"status": "error", "message": "Identity verification failed for cancellation request."}
-            
-        client_name = summary.replace("Platinum Consult - ", "").strip()
+
+        client_name = summary.replace("Platinum Consult - ", "")
+        # Strip the "(TRACKING-ID)" suffix now included in the summary.
+        client_name = re.sub(r"\s*\([^)]*\)\s*$", "", client_name).strip()
         
         client_email = ""
-        for line in description.split("\\n"):
+        # BUGFIX: this previously split on the literal two-character string
+        # "\\n" (backslash + n) instead of an actual newline, because the
+        # description was itself being built with the same literal-backslash
+        # bug. Both are now fixed to use real newlines consistently.
+        for line in description.split("\n"):
             if "email:" in line.lower():
                 client_email = line.split(":", 1)[1].strip()
                 
-        if not client_email and "@" in identifier:
-            client_email = identifier
-            
         start_time_info = target_event.get("start", {}).get("dateTime", "")
         try:
             dt_obj = datetime.datetime.fromisoformat(start_time_info)
@@ -563,7 +625,7 @@ def send_confirmation_email(recipient_email: str, name: str, date: str, time: st
     if extra_notes:
         formatted_notes = f"<div class='details-box' style='border-left: 4px solid #1a1a1a; background-color: #f7fafc; margin-top: 20px;'>"
         formatted_notes += "<strong>YOUR DESIGN SPECIFICATIONS:</strong><br><br>"
-        for line in extra_notes.strip().split("\\n"):
+        for line in extra_notes.strip().split("\n"):
             if line.strip():
                 formatted_notes += f"{line.strip()}<br>"
         formatted_notes += "</div>"

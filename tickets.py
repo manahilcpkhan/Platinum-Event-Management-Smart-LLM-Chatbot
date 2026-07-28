@@ -261,8 +261,8 @@ def assign_event_manager(event_type: Optional[str]) -> str:
 # so the bot can actually validate/reissue codes deterministically instead
 # of just describing them. Per instruction: payments run through Flywire.
 VALID_DISCOUNT_CODES = {
-    "EBPLATINUM10": {"percent_off": 10, "description": "Early-bird general booking discount"},
-    "ONYXTECH15": {"percent_off": 15, "description": "Corporate/tech-partner discount"},
+    "EBPLATINUM10": {"percent_off": 5, "description": "Decor-Stage Setup discount"},
+    "ONYXTECH15": {"percent_off": 5, "description": " seafood menu if Corporate/tech-partner discount"},
 }
 
 PAYMENT_GATEWAY_INSTRUCTIONS = (
